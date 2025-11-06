@@ -28,6 +28,54 @@ const US_STATES = [
 ];
 
 /**
+ * Setup frontend repository for updates
+ */
+async function setupFrontendRepo() {
+  const frontendPath = path.join(__dirname, 'frontend-repo');
+  const frontendRepo = process.env.FRONTEND_GITHUB_REPO || process.env.GITHUB_REPO;
+
+  if (!frontendRepo) {
+    throw new Error('GITHUB_REPO or FRONTEND_GITHUB_REPO not set');
+  }
+
+  if (!process.env.GITHUB_TOKEN) {
+    throw new Error('GITHUB_TOKEN not set');
+  }
+
+  console.log('📦 Setting up frontend repository...');
+
+  // If repo exists, pull latest changes
+  if (fs.existsSync(frontendPath)) {
+    console.log('   Pulling latest changes...');
+    try {
+      execSync('git pull', { cwd: frontendPath, stdio: 'inherit' });
+      console.log('✅ Frontend repo updated');
+      return frontendPath;
+    } catch (error) {
+      console.warn('⚠️  Pull failed, removing and re-cloning...');
+      execSync(`rm -rf "${frontendPath}"`, { stdio: 'inherit' });
+    }
+  }
+
+  // Clone the repository
+  console.log(`   Cloning ${frontendRepo}...`);
+  const repoUrl = `https://${process.env.GITHUB_TOKEN}@github.com/${frontendRepo}.git`;
+
+  try {
+    execSync(`git clone ${repoUrl} "${frontendPath}"`, { stdio: 'inherit' });
+    console.log('✅ Frontend repo cloned');
+  } catch (error) {
+    throw new Error(`Failed to clone frontend repo: ${error.message}`);
+  }
+
+  // Configure git
+  execSync('git config user.name "Auto-Update Bot"', { cwd: frontendPath });
+  execSync('git config user.email "bot@wherearejew.com"', { cwd: frontendPath });
+
+  return frontendPath;
+}
+
+/**
  * Fetch HTML from trackAIPAC
  */
 async function fetchTrackAIPACHTML() {
@@ -250,34 +298,23 @@ function detectChanges(oldData, newData) {
 }
 
 /**
- * Commit and push changes to GitHub
+ * Commit and push changes to frontend repository
  */
-async function commitAndPush(stats, changes) {
-  if (!process.env.GITHUB_TOKEN) {
-    console.warn('⚠️  GITHUB_TOKEN not set - skipping git commit');
-    return false;
-  }
-
-  console.log('📤 Committing changes to GitHub...');
+async function commitAndPushToFrontend(frontendPath, stats, changes) {
+  console.log('📤 Committing changes to frontend repository...');
 
   try {
-    const repoPath = path.join(__dirname, '..');
-
-    // Configure git
-    execSync('git config user.name "Auto-Update Bot"', { cwd: repoPath });
-    execSync('git config user.email "bot@wherearejew.com"', { cwd: repoPath });
-
-    // Add changes
-    execSync('git add src/data/congressData.json', { cwd: repoPath });
-
     // Check if there are changes to commit
     try {
-      execSync('git diff --staged --quiet', { cwd: repoPath });
+      execSync('git diff --quiet src/data/congressData.json', { cwd: frontendPath });
       console.log('ℹ️  No changes to commit');
       return false;
     } catch (error) {
       // There are changes, continue with commit
     }
+
+    // Add changes
+    execSync('git add src/data/congressData.json', { cwd: frontendPath });
 
     // Create commit message
     const timestamp = new Date().toISOString().split('T')[0];
@@ -294,18 +331,15 @@ async function commitAndPush(stats, changes) {
       commitMessage += `💰 Updated: ${changes.amountChanges.length} states with funding changes\n`;
     }
 
-    commitMessage += `\n🤖 Generated with [Claude Code](https://claude.com/claude-code)`;
+    commitMessage += `\n🤖 Auto-updated by backend service`;
 
     // Commit
-    execSync(`git commit -m "${commitMessage}"`, { cwd: repoPath });
+    execSync(`git commit -m "${commitMessage.replace(/"/g, '\\"')}"`, { cwd: frontendPath });
 
-    // Push using GITHUB_TOKEN
-    const repo = process.env.GITHUB_REPO || 'slaze929/FinanceTrackingMap';
-    const pushUrl = `https://${process.env.GITHUB_TOKEN}@github.com/${repo}.git`;
+    // Push
+    execSync('git push origin main', { cwd: frontendPath });
 
-    execSync(`git push ${pushUrl} main`, { cwd: repoPath });
-
-    console.log('✅ Changes committed and pushed to GitHub');
+    console.log('✅ Changes committed and pushed to frontend repository');
     return true;
 
   } catch (error) {
@@ -333,10 +367,12 @@ export async function updateCongressData() {
       throw new Error('ANTHROPIC_API_KEY not set');
     }
 
-    // Load existing data
-    const dataPath = path.join(__dirname, '..', 'src', 'data', 'congressData.json');
-    let oldData = null;
+    // Setup frontend repository
+    const frontendPath = await setupFrontendRepo();
+    const dataPath = path.join(frontendPath, 'src', 'data', 'congressData.json');
 
+    // Load existing data
+    let oldData = null;
     if (fs.existsSync(dataPath)) {
       oldData = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
       console.log(`📂 Loaded existing data (last updated: ${oldData.lastUpdated})`);
@@ -367,17 +403,17 @@ export async function updateCongressData() {
       states: newStatesData
     };
 
-    // Save updated data
+    // Save updated data to frontend repo
     const outputDir = path.dirname(dataPath);
     if (!fs.existsSync(outputDir)) {
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
     fs.writeFileSync(dataPath, JSON.stringify(newData, null, 2));
-    console.log(`✅ Data saved to: ${dataPath}`);
+    console.log(`✅ Data saved to frontend repo: ${dataPath}`);
 
-    // Commit to GitHub
-    const committed = await commitAndPush(stats, changes);
+    // Commit and push to frontend repository
+    const committed = await commitAndPushToFrontend(frontendPath, stats, changes);
 
     console.log('\n✅ Update completed successfully!');
 
